@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Intent
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
@@ -48,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.*
 import com.example.receiver.ActiveAlarmData
+import com.example.receiver.ActiveAlarmState
 import com.example.ui.theme.*
 import com.example.viewmodel.MedicineViewModel
 import kotlinx.coroutines.delay
@@ -60,6 +62,24 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        // Setup wake flags to show on top of keyguard / lockcreen / draw over apps
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                android.view.WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD or
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            )
+        }
+
+        // Handle alarm trigger actions of launching the app when closed
+        intent?.let { handleAlarmIntent(it) }
+
         val sharedPrefs = getSharedPreferences("theme_prefs", MODE_PRIVATE)
         setContent {
             var isDarkMode by remember {
@@ -73,6 +93,34 @@ class MainActivity : ComponentActivity() {
                         sharedPrefs.edit().putBoolean("is_dark_mode", isDarkMode).apply()
                     }
                 )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAlarmIntent(intent)
+    }
+
+    private fun handleAlarmIntent(intent: Intent) {
+        val action = intent.getStringExtra("action")
+        if (action == "ALARM_TRIGGER") {
+            val rId = intent.getIntExtra("reminderId", 0)
+            val name = intent.getStringExtra("medicineName") ?: ""
+            val details = intent.getStringExtra("medicineDetails") ?: ""
+            val time = intent.getStringExtra("timeString") ?: ""
+            val date = intent.getStringExtra("dateString") ?: ""
+
+            if (name.isNotEmpty()) {
+                ActiveAlarmState.activeAlarm.value = ActiveAlarmData(
+                    reminderId = rId,
+                    medicineName = name,
+                    medicineDetails = details,
+                    timeString = time,
+                    dateString = date
+                )
+                Log.d("MainActivity", "Successfully caught exact alarm intent: $name")
             }
         }
     }
@@ -98,6 +146,8 @@ fun MainAppScreen(
     var showLoadingScreen by remember { mutableStateOf(true) }
     var currentTab by remember { mutableStateOf("reminders") } // "reminders", "history" or "developer"
     var showAddDialog by remember { mutableStateOf(false) }
+    var reminderToDelete by remember { mutableStateOf<MedicineReminder?>(null) }
+    var historyIdToDelete by remember { mutableStateOf<Int?>(null) }
 
     // Run-time Notification permission check (Android 13+)
     var hasNotificationPermission by remember {
@@ -223,11 +273,11 @@ fun MainAppScreen(
                                 "reminders" -> RemindersListTab(
                                     reminders = reminders,
                                     onToggle = { viewModel.toggleReminder(it) },
-                                    onDelete = { viewModel.deleteReminder(it) }
+                                    onDelete = { reminderToDelete = it }
                                 )
                                 "history" -> HistoryListTab(
                                     history = history,
-                                    onDeleteHistory = { viewModel.deleteHistory(it) }
+                                    onDeleteHistory = { historyIdToDelete = it }
                                 )
                                 "developer" -> DeveloperTab()
                             }
@@ -246,7 +296,79 @@ fun MainAppScreen(
                     }
                 )
             }
+
+            // REMINDER DELETION CONFIRMATION DIALOG
+            if (reminderToDelete != null) {
+                AlertDialog(
+                    onDismissRequest = { reminderToDelete = null },
+                    icon = { Icon(Icons.Default.Warning, contentDescription = "Warning", tint = StatusAlert) },
+                    title = { Text(text = "Delete Medicine Reminder?", color = Color.White, fontWeight = FontWeight.Bold) },
+                    text = { Text(text = "Are you sure you want to delete the medicine reminder for '${reminderToDelete?.name}'? This action cannot be undone and will stop all associated alarms.", color = TextOnDarkSecondary) },
+                    containerColor = SurfaceDark,
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                reminderToDelete?.let { viewModel.deleteReminder(it) }
+                                reminderToDelete = null
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = StatusAlert)
+                        ) {
+                            Text("Delete", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { reminderToDelete = null }) {
+                            Text("Cancel", color = TextOnDarkSecondary)
+                        }
+                    }
+                )
+            }
+
+            // HISTORY COMPLIANCE LOG ITEM DELETION CONFIRMATION DIALOG
+            if (historyIdToDelete != null) {
+                AlertDialog(
+                    onDismissRequest = { historyIdToDelete = null },
+                    icon = { Icon(Icons.Default.Warning, contentDescription = "Warning", tint = StatusAlert) },
+                    title = { Text(text = "Delete History Entry?", color = Color.White, fontWeight = FontWeight.Bold) },
+                    text = { Text(text = "Are you sure you want to permanently delete this specific medication compliance log entry?", color = TextOnDarkSecondary) },
+                    containerColor = SurfaceDark,
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                historyIdToDelete?.let { viewModel.deleteHistory(it) }
+                                historyIdToDelete = null
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = StatusAlert)
+                        ) {
+                            Text("Delete", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { historyIdToDelete = null }) {
+                            Text("Cancel", color = TextOnDarkSecondary)
+                        }
+                    }
+                )
+            }
         }
+    }
+}
+
+// ==========================================
+// UTILS: TIME FORMATTING
+// ==========================================
+fun formatTo12Hour(time24: String): String {
+    return try {
+        val sdf24 = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val sdf12 = SimpleDateFormat("hh:mm a", Locale.getDefault())
+        val date = sdf24.parse(time24)
+        if (date != null) {
+            sdf12.format(date)
+        } else {
+            time24
+        }
+    } catch (e: Exception) {
+        time24
     }
 }
 
@@ -1422,7 +1544,7 @@ fun ReminderCardItem(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = reminder.timeString,
+                        text = formatTo12Hour(reminder.timeString),
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
                         color = if (reminder.isEnabled) Color.White else TextOnDarkSecondary
@@ -1616,7 +1738,7 @@ fun HistoryCardItem(
                         color = TextOnDarkSecondary
                     )
                     Text(
-                        text = "Target sched: ${item.dateString} @ ${item.scheduledTimeString}",
+                        text = "Target sched: ${item.dateString} @ ${formatTo12Hour(item.scheduledTimeString)}",
                         fontSize = 11.sp,
                         color = TextOnDarkSecondary.copy(alpha = 0.8f)
                     )
@@ -1662,9 +1784,10 @@ fun AddReminderDialog(
     var name by remember { mutableStateOf("") }
     var details by remember { mutableStateOf("") }
 
-    // Custom time state spinner values
-    var hour by remember { mutableIntStateOf(8) }
+    // Custom time state spinner values in 12H format
+    var hour12 by remember { mutableIntStateOf(8) }
     var minute by remember { mutableIntStateOf(0) }
+    var isAm by remember { mutableStateOf(true) }
 
     // Pre-calculated target dates logic
     val availableDates = remember {
@@ -1714,7 +1837,13 @@ fun AddReminderDialog(
                     dateError = selectedDates.isEmpty()
 
                     if (!nameError && !dateError) {
-                        val formattedTime = String.format(Locale.getDefault(), "%02d:%02d", hour, minute)
+                        val hour24 = when {
+                            isAm && hour12 == 12 -> 0
+                            isAm -> hour12
+                            !isAm && hour12 == 12 -> 12
+                            else -> hour12 + 12
+                        }
+                        val formattedTime = String.format(Locale.getDefault(), "%02d:%02d", hour24, minute)
                         val sortedSelectedDates = selectedDates.sorted()
                         val datesStringList = sortedSelectedDates.joinToString(",")
                         onConfirm(name, details, formattedTime, datesStringList, minutesBeforeNotification)
@@ -1805,22 +1934,22 @@ fun AddReminderDialog(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // Hours spinner simple chooser
+                                // Hours 12H spinner simple chooser
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     IconButton(
-                                        onClick = { if (hour < 23) hour++ else hour = 0 },
+                                        onClick = { if (hour12 < 12) hour12++ else hour12 = 1 },
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(imageVector = Icons.Default.KeyboardArrowUp, contentDescription = "Up Hour", tint = PrimaryCyan)
                                     }
                                     Text(
-                                        text = String.format(Locale.getDefault(), "%02d", hour),
+                                        text = String.format(Locale.getDefault(), "%02d", hour12),
                                         fontSize = 32.sp,
                                         fontWeight = FontWeight.Black,
                                         color = Color.White
                                     )
                                     IconButton(
-                                        onClick = { if (hour > 0) hour-- else hour = 23 },
+                                        onClick = { if (hour12 > 1) hour12-- else hour12 = 12 },
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(imageVector = Icons.Default.KeyboardArrowDown, contentDescription = "Down Hour", tint = PrimaryCyan)
@@ -1854,6 +1983,33 @@ fun AddReminderDialog(
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(imageVector = Icons.Default.KeyboardArrowDown, contentDescription = "Down Minute", tint = PrimaryCyan)
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(20.dp))
+
+                                // AM/PM Selector Columns
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isAm) PrimaryCyan else SurfaceDark)
+                                            .clickable { isAm = true }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("AM", fontWeight = FontWeight.Bold, color = if (isAm) Color.White else TextOnDarkSecondary, fontSize = 12.sp)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (!isAm) PrimaryCyan else SurfaceDark)
+                                            .clickable { isAm = false }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("PM", fontWeight = FontWeight.Bold, color = if (!isAm) Color.White else TextOnDarkSecondary, fontSize = 12.sp)
                                     }
                                 }
                             }
