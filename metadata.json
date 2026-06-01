@@ -1,0 +1,6 @@
+{
+  "name": "PillPulse",
+  "description": "A modern medicine reminder app featuring precise visual alarm timers, customizable notifications, and history logging.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

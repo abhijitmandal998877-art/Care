@@ -1,0 +1,1566 @@
+package com.example
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.*
+import com.example.receiver.ActiveAlarmData
+import com.example.ui.theme.*
+import com.example.viewmodel.MedicineViewModel
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.*
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MyApplicationTheme {
+                MainAppScreen()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MainAppScreen() {
+    val context = LocalContext.current
+    val viewModel: MedicineViewModel = viewModel(
+        factory = MedicineViewModel.provideFactory(context.applicationContext as android.app.Application)
+    )
+
+    // Collect Room database States
+    val reminders by viewModel.reminders.collectAsStateWithLifecycle()
+    val history by viewModel.history.collectAsStateWithLifecycle()
+    val activeAlarm by viewModel.activeAlarm.collectAsStateWithLifecycle()
+
+    // App state flows
+    var showLoadingScreen by remember { mutableStateOf(true) }
+    var currentTab by remember { mutableStateOf("reminders") } // "reminders" or "history"
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    // Run-time Notification permission check (Android 13+)
+    var hasNotificationPermission by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        hasNotificationPermission = isGranted
+    }
+
+    // Trigger loading screen auto-delay
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        delay(2200) // 2.2 seconds beautiful loading screen
+        showLoadingScreen = false
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            if (!showLoadingScreen && activeAlarm == null) {
+                BottomNavigationBar(
+                    currentTab = currentTab,
+                    onTabSelected = { currentTab = it }
+                )
+            }
+        },
+        floatingActionButton = {
+            if (!showLoadingScreen && activeAlarm == null && currentTab == "reminders") {
+                FloatingActionButton(
+                    onClick = { showAddDialog = true },
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .testTag("add_reminder_fab")
+                        .padding(bottom = 16.dp),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Add Reminder",
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            when {
+                showLoadingScreen -> {
+                    LoadingSplashScreen()
+                }
+                activeAlarm != null -> {
+                    AlarmOverlayScreen(
+                        alarmData = activeAlarm!!,
+                        onTake = {
+                            viewModel.recordHistory(
+                                reminderId = activeAlarm!!.reminderId,
+                                medicineName = activeAlarm!!.medicineName,
+                                scheduledTimeString = activeAlarm!!.timeString,
+                                dateString = activeAlarm!!.dateString,
+                                status = "TAKEN"
+                            )
+                            viewModel.dismissAlarm()
+                        },
+                        onSkip = {
+                            viewModel.recordHistory(
+                                reminderId = activeAlarm!!.reminderId,
+                                medicineName = activeAlarm!!.medicineName,
+                                scheduledTimeString = activeAlarm!!.timeString,
+                                dateString = activeAlarm!!.dateString,
+                                status = "MISSED"
+                            )
+                            viewModel.dismissAlarm()
+                        }
+                    )
+                }
+                else -> {
+                    // MAIN CONTENT
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        HeaderSection(reminders, history, viewModel)
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        AnimatedContent(
+                            targetState = currentTab,
+                            transitionSpec = {
+                                fadeIn(animationSpec = tween(250)) togetherWith fadeOut(animationSpec = tween(200))
+                            }
+                        ) { tab ->
+                            when (tab) {
+                                "reminders" -> RemindersListTab(
+                                    reminders = reminders,
+                                    onToggle = { viewModel.toggleReminder(it) },
+                                    onDelete = { viewModel.deleteReminder(it) }
+                                )
+                                "history" -> HistoryListTab(
+                                    history = history,
+                                    onDeleteHistory = { viewModel.deleteHistory(it) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ADD DIALOG
+            if (showAddDialog) {
+                AddReminderDialog(
+                    onDismiss = { showAddDialog = false },
+                    onConfirm = { name, details, time, dates, minutesBefore ->
+                        viewModel.addReminder(name, details, time, dates, minutesBefore)
+                        showAddDialog = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+// ==========================================
+// COMPONENT: LOADING SPLASH SCREEN
+// ==========================================
+@Composable
+fun LoadingSplashScreen() {
+    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "scale"
+    )
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1000, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "alpha"
+    )
+
+    var progress by remember { mutableStateOf(0.0f) }
+    LaunchedEffect(Unit) {
+        while (progress < 1.0f) {
+            delay(50)
+            progress += 0.025f
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(BackgroundDark, Color(0xFF020617))
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(24.dp)
+        ) {
+            // Animated Pulse Rings Logo representation
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(160.dp)
+                    .scale(pulseScale)
+                    .alpha(pulseAlpha)
+            ) {
+                Canvas(modifier = Modifier.size(140.dp)) {
+                    drawCircle(
+                        color = PrimaryCyan.copy(alpha = 0.25f),
+                        style = Stroke(width = 12f)
+                    )
+                }
+                Canvas(modifier = Modifier.size(110.dp)) {
+                    drawCircle(
+                        color = SecondaryPink.copy(alpha = 0.35f),
+                        style = Stroke(width = 8f)
+                    )
+                }
+                // Custom drawn glowing Vector Pill
+                Card(
+                    modifier = Modifier.size(70.dp),
+                    shape = CircleShape,
+                    colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MedicalServices,
+                            contentDescription = "Pill Logo",
+                            tint = PrimaryCyan,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(28.dp))
+
+            Text(
+                text = "PillPulse",
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.SansSerif,
+                    letterSpacing = 1.5.sp
+                ),
+                color = Color.White
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Take medicine on time, every time.",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.SansSerif,
+                    letterSpacing = 0.5.sp
+                ),
+                color = TextOnDarkSecondary,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(48.dp))
+
+            // Loading bar
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.width(180.dp)
+            ) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = PrimaryCyan,
+                    trackColor = SurfaceVariantDark
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Booting Safe Engine... ${(progress * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextOnDarkSecondary
+                )
+            }
+        }
+    }
+}
+
+// ==========================================
+// COMPONENT: ALARM OVERLAY SCREEN
+// ==========================================
+@Composable
+fun AlarmOverlayScreen(
+    alarmData: ActiveAlarmData,
+    onTake: () -> Unit,
+    onSkip: () -> Unit
+) {
+    val context = LocalContext.current
+    var secondsRemaining by remember { mutableStateOf(5) }
+    var isRinging by remember { mutableStateOf(false) }
+
+    // Generates ticking & ringing beep sounds on exact interval
+    LaunchedEffect(Unit) {
+        val toneGenerator = try {
+            ToneGenerator(AudioManager.STREAM_ALARM, 100)
+        } catch (e: Exception) {
+            null
+        }
+
+        while (secondsRemaining > 0) {
+            // Beep sounds for ticking countdown
+            try {
+                toneGenerator?.startTone(ToneGenerator.TONE_CDMA_PIP, 120)
+            } catch (e: Exception) {
+                Log.e("ToneGenerator", "Failed beep", e)
+            }
+            delay(1000)
+            secondsRemaining--
+        }
+
+        isRinging = true
+        // Continuous ringing alarms
+        while (isRinging) {
+            try {
+                toneGenerator?.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 300)
+            } catch (e: Exception) {
+                Log.e("ToneGenerator", "Failed ring", e)
+            }
+            delay(1500)
+        }
+
+        try {
+            toneGenerator?.release()
+        } catch (e: Exception) {
+            // ignore
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            isRinging = false
+        }
+    }
+
+    // Glowing Breathing Background Animation
+    val infiniteTransition = rememberInfiniteTransition(label = "glow")
+    val crimsonGlowColor by infiniteTransition.animateColor(
+        initialValue = Color(0xFF1E1B4B), // Very dark navy-purple
+        targetValue = Color(0xFF7F1D1D),  // Crimson red alert
+        animationSpec = infiniteRepeatable(
+            animation = tween(1200, easing = EaseInOutQuad),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "crimson"
+    )
+
+    // Animated rotating bell
+    val alarmIconRotation by infiniteTransition.animateFloat(
+        initialValue = -15f,
+        targetValue = 15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(150, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "rotate"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(crimsonGlowColor),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .statusBarsPadding()
+                .padding(24.dp)
+        ) {
+            // Header Warning
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(top = 28.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.NotificationsActive,
+                    contentDescription = "Alert Alarm icon",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(80.dp)
+                        .scale(1.2f)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "5s REMINDER ALARM",
+                    color = Color.White,
+                    style = MaterialTheme.typography.displayMedium.copy(
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.sp,
+                        fontSize = 24.sp
+                    )
+                )
+            }
+
+            // Ticking state visualization
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.weight(1f)
+            ) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(24.dp)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Text(
+                            text = "TIME TO TAKE YOUR MEDICINE",
+                            color = PrimaryCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 2.sp
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = alarmData.medicineName,
+                            color = Color.White,
+                            style = MaterialTheme.typography.displayMedium.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 34.sp
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                        if (alarmData.medicineDetails.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Dosage: ${alarmData.medicineDetails}",
+                                color = TextOnDarkSecondary,
+                                style = MaterialTheme.typography.bodyLarge,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Scheduled at ${alarmData.timeString} • ${alarmData.dateString}",
+                            color = TextOnDarkSecondary,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(32.dp))
+
+                // Ticking state text generator
+                val tickStringState = when (secondsRemaining) {
+                    5 -> "🚨 TICK"
+                    4 -> "🚨 TICK TICK"
+                    3 -> "🚨 TICK TICK TICK"
+                    2 -> "🚨 TICK TICK TICK TICK"
+                    1 -> "⌛ GET READY..."
+                    else -> "🔔 RINGING NOW 🔔"
+                }
+
+                AnimatedContent(
+                    targetState = tickStringState,
+                    transitionSpec = {
+                        scaleIn() togetherWith scaleOut()
+                    },
+                    label = "tick_anim"
+                ) { tickText ->
+                    Text(
+                        text = tickText,
+                        color = if (secondsRemaining > 0) SecondaryPink else Color.White,
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 2.sp,
+                            fontSize = 28.sp
+                        ),
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                if (secondsRemaining > 0) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Alarm triggers exact at count: $secondsRemaining",
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 14.sp
+                    )
+                }
+            }
+
+            // Action Buttons
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onSkip,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(60.dp)
+                        .testTag("skip_med_button"),
+                    border = androidx.compose.foundation.BorderStroke(2.dp, Color.White.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                ) {
+                    Icon(imageVector = Icons.Default.Close, contentDescription = "Skip Icon")
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Skip", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+
+                Button(
+                    onClick = onTake,
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .height(60.dp)
+                        .testTag("take_med_button"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StatusSuccess,
+                        contentColor = Color.White
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 8.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Check, contentDescription = "Take Icon")
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Take", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+// ==========================================
+// COMPONENT: HEADER SECTION
+// ==========================================
+@Composable
+fun HeaderSection(
+    reminders: List<MedicineReminder>,
+    history: List<MedicineHistory>,
+    viewModel: MedicineViewModel
+) {
+    val sdfDate = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.getDefault())
+    val todayStr = sdfDate.format(Date())
+
+    // Adherence counter stats for Today
+    val sdfCompare = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+    val formattedCurrentDate = sdfCompare.format(Date())
+
+    // History items recorded for today
+    val todaysHistory = history.filter { it.dateString == formattedCurrentDate }
+    val medsTaken = todaysHistory.count { it.status == "TAKEN" }
+    val medsMissed = todaysHistory.count { it.status == "MISSED" }
+    val totalLoggedToday = todaysHistory.size
+
+    val activeRemindersCount = reminders.count { it.isEnabled }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 16.dp, bottom = 8.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+        shape = RoundedCornerShape(20.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = todayStr.uppercase(Locale.getDefault()),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.5.sp
+                        ),
+                        color = PrimaryCyan
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Dashboard",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = Color.White
+                    )
+                }
+
+                // SIMULATOR BUTTON 🔥 Quick play
+                Card(
+                    onClick = {
+                        val firstMedName = reminders.firstOrNull { it.isEnabled }?.name ?: "PillPulse Demo"
+                        val firstMedDetails = reminders.firstOrNull { it.isEnabled }?.details ?: "Take 1 Capsule instantly"
+                        viewModel.simulateAlarm(firstMedName, firstMedDetails)
+                    },
+                    colors = CardDefaults.cardColors(containerColor = SecondaryPink.copy(alpha = 0.15f)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .testTag("simulate_alarm_button")
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FlashOn,
+                            contentDescription = "Simulate icon",
+                            tint = SecondaryPink,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Instant 🚨",
+                            color = SecondaryPink,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Adherence Tracker Stats Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Today Stats
+                Card(
+                    modifier = Modifier.weight(1f),
+                    colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark.copy(alpha = 0.5f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text("TODAY'S INTAKE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextOnDarkSecondary)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "$medsTaken taken / $medsMissed missed",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                // Active schedules
+                Card(
+                    modifier = Modifier.weight(1f),
+                    colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark.copy(alpha = 0.5f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text("ACTIVE ALARMS", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextOnDarkSecondary)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "$activeRemindersCount reminders",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PrimaryCyan
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ==========================================
+// COMPONENT: BOTTOM BAR
+// ==========================================
+@Composable
+fun BottomNavigationBar(
+    currentTab: String,
+    onTabSelected: (String) -> Unit
+) {
+    NavigationBar(
+        containerColor = SurfaceDark,
+        tonalElevation = 8.dp
+    ) {
+        NavigationBarItem(
+            selected = currentTab == "reminders",
+            onClick = { onTabSelected("reminders") },
+            modifier = Modifier.testTag("tab_reminders"),
+            icon = {
+                Icon(
+                    imageVector = if (currentTab == "reminders") Icons.Filled.Notifications else Icons.Outlined.Notifications,
+                    contentDescription = "Reminders"
+                )
+            },
+            label = { Text("Reminders", fontWeight = FontWeight.Medium) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = PrimaryCyan,
+                selectedTextColor = PrimaryCyan,
+                unselectedIconColor = TextOnDarkSecondary,
+                unselectedTextColor = TextOnDarkSecondary,
+                indicatorColor = PrimaryCyan.copy(alpha = 0.15f)
+            )
+        )
+
+        NavigationBarItem(
+            selected = currentTab == "history",
+            onClick = { onTabSelected("history") },
+            modifier = Modifier.testTag("tab_history"),
+            icon = {
+                Icon(
+                    imageVector = if (currentTab == "history") Icons.Filled.History else Icons.Outlined.History,
+                    contentDescription = "History Log"
+                )
+            },
+            label = { Text("History Log", fontWeight = FontWeight.Medium) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = PrimaryCyan,
+                selectedTextColor = PrimaryCyan,
+                unselectedIconColor = TextOnDarkSecondary,
+                unselectedTextColor = TextOnDarkSecondary,
+                indicatorColor = PrimaryCyan.copy(alpha = 0.15f)
+            )
+        )
+    }
+}
+
+// ==========================================
+// TAB CONTENT: REMINDERS LIST
+// ==========================================
+@Composable
+fun RemindersListTab(
+    reminders: List<MedicineReminder>,
+    onToggle: (MedicineReminder) -> Unit,
+    onDelete: (MedicineReminder) -> Unit
+) {
+    if (reminders.isEmpty()) {
+        EmptyRemindersState()
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(start = 0.dp, end = 0.dp, top = 8.dp, bottom = 80.dp)
+        ) {
+            item {
+                Text(
+                    text = "My Scheduled Dosages",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
+            items(reminders, key = { it.id }) { reminder ->
+                ReminderCardItem(
+                    reminder = reminder,
+                    onToggle = { onToggle(reminder) },
+                    onDelete = { onDelete(reminder) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyRemindersState() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.MedicalServices,
+            contentDescription = "No medicines active",
+            tint = TextOnDarkSecondary.copy(alpha = 0.3f),
+            modifier = Modifier.size(80.dp)
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = "No Dosage Alarms Active",
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Setup your first medicine reminder tracking with customizable dates and alert times. Tap '+' below.",
+            color = TextOnDarkSecondary,
+            textAlign = TextAlign.Center,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(horizontal = 32.dp)
+        )
+    }
+}
+
+@Composable
+fun ReminderCardItem(
+    reminder: MedicineReminder,
+    onToggle: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggle() },
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (reminder.isEnabled) SurfaceDark else SurfaceDark.copy(alpha = 0.5f)
+        ),
+        border = if (reminder.isEnabled) {
+            androidx.compose.foundation.BorderStroke(1.dp, PrimaryCyan.copy(alpha = 0.3f))
+        } else null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .background(
+                                color = if (reminder.isEnabled) PrimaryCyan.copy(alpha = 0.15f) else SurfaceVariantDark,
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MedicalServices,
+                            contentDescription = "Pill icon",
+                            tint = if (reminder.isEnabled) PrimaryCyan else TextOnDarkSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = reminder.name,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                textDecoration = if (reminder.isEnabled) null else androidx.compose.ui.text.style.TextDecoration.LineThrough
+                            ),
+                            color = if (reminder.isEnabled) Color.White else TextOnDarkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (reminder.details.isNotBlank()) {
+                            Text(
+                                text = reminder.details,
+                                fontSize = 13.sp,
+                                color = TextOnDarkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // Switch and Delete operations
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Switch(
+                        checked = reminder.isEnabled,
+                        onCheckedChange = { onToggle() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = PrimaryCyan,
+                            uncheckedThumbColor = TextOnDarkSecondary,
+                            uncheckedTrackColor = SurfaceVariantDark
+                        )
+                    )
+
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete Reminder",
+                            tint = StatusAlert.copy(alpha = 0.8f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Divider(
+                modifier = Modifier.padding(vertical = 12.dp),
+                color = SurfaceVariantDark.copy(alpha = 0.4f)
+            )
+
+            // Reminder schedule detail rows (Time, Multiple selected Dates)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Alarm time
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.AccessTime,
+                        contentDescription = "Time",
+                        tint = if (reminder.isEnabled) PrimaryCyan else TextOnDarkSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = reminder.timeString,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = if (reminder.isEnabled) Color.White else TextOnDarkSecondary
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    // Notification warning indicator
+                    Text(
+                        text = "(${reminder.minutesBeforeNotification}m before info)",
+                        fontSize = 11.sp,
+                        color = TextOnDarkSecondary
+                    )
+                }
+
+                // Dates count / list bubble
+                val dateList = reminder.datesList.split(",").filter { it.isNotBlank() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .background(
+                            color = if (reminder.isEnabled) SecondaryPink.copy(alpha = 0.12f) else SurfaceVariantDark,
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CalendarMonth,
+                        contentDescription = "Dates Schedule",
+                        tint = if (reminder.isEnabled) SecondaryPink else TextOnDarkSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (dateList.size == 1) "Single Date" else "${dateList.size} Days selected",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (reminder.isEnabled) SecondaryPink else TextOnDarkSecondary
+                    )
+                }
+            }
+
+            // Expose the raw dates string for helpful visual tracking
+            val truncatedDatesDisplay = reminder.datesList.replace(",", " • ")
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Target dates: $truncatedDatesDisplay",
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = TextOnDarkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+// ==========================================
+// TAB CONTENT: HISTORY LOG LIST
+// ==========================================
+@Composable
+fun HistoryListTab(
+    history: List<MedicineHistory>,
+    onDeleteHistory: (Int) -> Unit
+) {
+    if (history.isEmpty()) {
+        EmptyHistoryState()
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(start = 0.dp, end = 0.dp, top = 8.dp, bottom = 80.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Medicine Compliance Log",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+                    val takenCount = history.count { it.status == "TAKEN" }
+                    val percent = if (history.isNotEmpty()) (takenCount * 100) / history.size else 0
+                    Text(
+                        text = "Overall Adherence: $percent%",
+                        color = if (percent > 70) StatusSuccess else StatusWarning,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            items(history, key = { it.id }) { historyItem ->
+                HistoryCardItem(
+                    item = historyItem,
+                    onDelete = { onDeleteHistory(historyItem.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyHistoryState() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.History,
+            contentDescription = "No logs recorded",
+            tint = TextOnDarkSecondary.copy(alpha = 0.3f),
+            modifier = Modifier.size(80.dp)
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = "Compliance Log is Empty",
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Your logs are generated automatically when confirming or skipping scheduled alarms.",
+            color = TextOnDarkSecondary,
+            textAlign = TextAlign.Center,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(horizontal = 32.dp)
+        )
+    }
+}
+
+@Composable
+fun HistoryCardItem(
+    item: MedicineHistory,
+    onDelete: () -> Unit
+) {
+    val sdfDate = SimpleDateFormat("MMM d, yyyy 'at' hh:mm a", Locale.getDefault())
+    val formattedTakenAt = sdfDate.format(Date(item.actionTimestamp))
+
+    val statusColor = if (item.status == "TAKEN") StatusSuccess else StatusAlert
+    val statusText = if (item.status == "TAKEN") "TAKEN ON TIME" else "MISSED / SKIPPED"
+    val icon = if (item.status == "TAKEN") Icons.Default.CheckCircle else Icons.Default.Error
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                // Status icon ring
+                Box(contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.size(36.dp)) {
+                        drawCircle(color = statusColor.copy(alpha = 0.15f))
+                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = item.status,
+                        tint = statusColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column {
+                    Text(
+                        text = item.medicineName,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Logged: $formattedTakenAt",
+                        fontSize = 11.sp,
+                        color = TextOnDarkSecondary
+                    )
+                    Text(
+                        text = "Target sched: ${item.dateString} @ ${item.scheduledTimeString}",
+                        fontSize = 11.sp,
+                        color = TextOnDarkSecondary.copy(alpha = 0.8f)
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = statusColor.copy(alpha = 0.15f)),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = statusText,
+                        color = statusColor,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 9.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Delete Log Entry",
+                        tint = TextOnDarkSecondary.copy(alpha = 0.5f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ==========================================
+// COMPONENT: ADD REMINDER DIALOG (BOTTOM SHEET STYLE)
+// ==========================================
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AddReminderDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, details: String, time: String, dates: String, minutesBefore: Int) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var details by remember { mutableStateOf("") }
+
+    // Custom time state spinner values
+    var hour by remember { mutableIntStateOf(8) }
+    var minute by remember { mutableIntStateOf(0) }
+
+    // Pre-calculated target dates logic
+    val availableDates = remember {
+        val list = mutableListOf<String>()
+        val sdf = SimpleDateFormat("yyyy-MM-DD", Locale.getDefault())
+        val calendar = Calendar.getInstance()
+        val formattedSdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        
+        for (i in 0 until 14) { // Let users select from next 14 days
+            list.add(formattedSdf.format(calendar.time))
+            calendar.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        list
+    }
+
+    val selectedDates = remember { mutableStateListOf<String>() }
+
+    // Error handling
+    var nameError by remember { mutableStateOf(false) }
+    var dateError by remember { mutableStateOf(false) }
+
+    // Notification before state (minutes trigger offset)
+    var minutesBeforeNotification by remember { mutableIntStateOf(10) }
+
+    // Add first date by default to avoid empty state
+    LaunchedEffect(Unit) {
+        if (availableDates.isNotEmpty() && selectedDates.isEmpty()) {
+            selectedDates.add(availableDates[0])
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "Create Medication Alarm schedule",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp
+            )
+        },
+        containerColor = SurfaceDark,
+        confirmButton = {
+            Button(
+                onClick = {
+                    nameError = name.isBlank()
+                    dateError = selectedDates.isEmpty()
+
+                    if (!nameError && !dateError) {
+                        val formattedTime = String.format(Locale.getDefault(), "%02d:%02d", hour, minute)
+                        val sortedSelectedDates = selectedDates.sorted()
+                        val datesStringList = sortedSelectedDates.joinToString(",")
+                        onConfirm(name, details, formattedTime, datesStringList, minutesBeforeNotification)
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryCyan),
+                modifier = Modifier.testTag("submit_reminder_button")
+            ) {
+                Text("Setup Alarm", fontWeight = FontWeight.Bold, color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = TextOnDarkSecondary)
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // NAME
+                item {
+                    Column {
+                        Text("Medicine Name", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextField(
+                            value = name,
+                            onValueChange = {
+                                name = it
+                                if (it.isNotBlank()) nameError = false
+                            },
+                            placeholder = { Text("e.g. Paracetamol, Vitamin D", color = TextOnDarkSecondary) },
+                            isError = nameError,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = SurfaceVariantDark,
+                                unfocusedContainerColor = SurfaceVariantDark,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                errorContainerColor = SurfaceVariantDark
+                            ),
+                            singleLine = true
+                        )
+                        if (nameError) {
+                            Text("Name is required", color = StatusAlert, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                }
+
+                // DETAILS
+                item {
+                    Column {
+                        Text("Details / Dosage Info", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextField(
+                            value = details,
+                            onValueChange = { details = it },
+                            placeholder = { Text("e.g. 1 Tablet after meal", color = TextOnDarkSecondary) },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = SurfaceVariantDark,
+                                unfocusedContainerColor = SurfaceVariantDark,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            ),
+                            singleLine = true
+                        )
+                    }
+                }
+
+                // CUSTOM CONCURRENT TIME CHOOSER
+                item {
+                    Column {
+                        Text("Select Alarm Time", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Hours spinner simple chooser
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = { if (hour < 23) hour++ else hour = 0 },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(imageVector = Icons.Default.KeyboardArrowUp, contentDescription = "Up Hour", tint = PrimaryCyan)
+                                    }
+                                    Text(
+                                        text = String.format(Locale.getDefault(), "%02d", hour),
+                                        fontSize = 32.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color.White
+                                    )
+                                    IconButton(
+                                        onClick = { if (hour > 0) hour-- else hour = 23 },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(imageVector = Icons.Default.KeyboardArrowDown, contentDescription = "Down Hour", tint = PrimaryCyan)
+                                    }
+                                }
+
+                                Text(
+                                    text = ":",
+                                    fontSize = 32.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
+
+                                // Minute spinner simple chooser
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = { if (minute < 59) minute++ else minute = 0 },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(imageVector = Icons.Default.KeyboardArrowUp, contentDescription = "Up Minute", tint = PrimaryCyan)
+                                    }
+                                    Text(
+                                        text = String.format(Locale.getDefault(), "%02d", minute),
+                                        fontSize = 32.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color.White
+                                    )
+                                    IconButton(
+                                        onClick = { if (minute > 0) minute-- else minute = 59 },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(imageVector = Icons.Default.KeyboardArrowDown, contentDescription = "Down Minute", tint = PrimaryCyan)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ADVANCED: NOTIFICATION OFFSET CHOPPER
+                item {
+                    Column {
+                        Text("Pre-Notification offset (Minutes before)", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            listOf(5, 10, 15, 30).forEach { mins ->
+                                FilterChip(
+                                    selected = minutesBeforeNotification == mins,
+                                    onClick = { minutesBeforeNotification = mins },
+                                    label = { Text("$mins mins") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = PrimaryCyan,
+                                        selectedLabelColor = Color.White,
+                                        containerColor = SurfaceVariantDark,
+                                        labelColor = TextOnDarkSecondary
+                                    )
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Standard notification fires $minutesBeforeNotification minutes before. Hard 5s alarm fires exact on time.",
+                            fontSize = 11.sp,
+                            color = TextOnDarkSecondary,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+
+                // MULTIPLE SELECT DATE CHIPS CHOOSE BOARD
+                item {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Select Dates (Multiple possible)", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                            Text(
+                                text = "${selectedDates.size} selected",
+                                fontSize = 12.sp,
+                                color = SecondaryPink,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        if (dateError) {
+                            Text("Please choose at least one target date", color = StatusAlert, fontSize = 11.sp)
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
+
+                        // Horizontal scrolls day listings
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Text(
+                                    "Toggle dates to schedule specific alarms:",
+                                    fontSize = 11.sp,
+                                    color = TextOnDarkSecondary,
+                                    modifier = Modifier.padding(bottom = 6.dp)
+                                )
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    availableDates.forEachIndexed { idx, dateText ->
+                                        val isSelected = selectedDates.contains(dateText)
+                                        // Visual Formatting (Month name and day number)
+                                        val displayLabel = try {
+                                            val parser = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+                                            val formatter = SimpleDateFormat("MMM dd", Locale.getDefault())
+                                            parser.parse(dateText)?.let { formatter.format(it) } ?: dateText
+                                        } catch (e: Exception) {
+                                            dateText
+                                        }
+
+                                        val chipColor = if (isSelected) SecondaryPink else SurfaceVariantDark
+                                        val textColor = if (isSelected) Color.White else TextOnDarkSecondary
+
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(chipColor)
+                                                .clickable {
+                                                    if (isSelected) {
+                                                        // Prevent removing the last one to avoid fully empty states
+                                                        if (selectedDates.size > 1) {
+                                                            selectedDates.remove(dateText)
+                                                        }
+                                                    } else {
+                                                        selectedDates.add(dateText)
+                                                        dateError = false
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = if (idx == 0) "Today ($displayLabel)" else displayLabel,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = textColor
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
