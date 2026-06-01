@@ -59,6 +59,41 @@ class MedicineViewModel(
         }
     }
 
+    fun updateReminder(
+        id: Int,
+        name: String,
+        details: String,
+        timeString: String,
+        datesList: String,
+        isEnabled: Boolean,
+        minutesBefore: Int = 5
+    ) {
+        viewModelScope.launch {
+            val oldReminder = reminders.value.find { it.id == id }
+            if (oldReminder != null) {
+                MedicineAlarmScheduler.cancelAlarmsForReminder(context, oldReminder)
+            }
+            val updatedReminder = MedicineReminder(
+                id = id,
+                name = name,
+                details = details,
+                timeString = timeString,
+                datesList = datesList,
+                isEnabled = isEnabled,
+                minutesBeforeNotification = minutesBefore
+            )
+            repository.updateReminder(updatedReminder)
+            if (isEnabled) {
+                MedicineAlarmScheduler.scheduleAlarmsForReminder(context, updatedReminder)
+            }
+            com.example.receiver.NotificationHelper.sendNotification(
+                context,
+                "Medication Updated 📅",
+                "Successfully updated reminders for $name"
+            )
+        }
+    }
+
     fun toggleReminder(reminder: MedicineReminder) {
         viewModelScope.launch {
             val updated = reminder.copy(isEnabled = !reminder.isEnabled)

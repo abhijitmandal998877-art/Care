@@ -146,6 +146,7 @@ fun MainAppScreen(
     var showLoadingScreen by remember { mutableStateOf(true) }
     var currentTab by remember { mutableStateOf("reminders") } // "reminders", "history" or "developer"
     var showAddDialog by remember { mutableStateOf(false) }
+    var reminderToEdit by remember { mutableStateOf<MedicineReminder?>(null) }
     var reminderToDelete by remember { mutableStateOf<MedicineReminder?>(null) }
     var historyIdToDelete by remember { mutableStateOf<Int?>(null) }
 
@@ -273,6 +274,7 @@ fun MainAppScreen(
                                 "reminders" -> RemindersListTab(
                                     reminders = reminders,
                                     onToggle = { viewModel.toggleReminder(it) },
+                                    onEdit = { reminderToEdit = it },
                                     onDelete = { reminderToDelete = it }
                                 )
                                 "history" -> HistoryListTab(
@@ -293,6 +295,20 @@ fun MainAppScreen(
                     onConfirm = { name, details, time, dates, minutesBefore ->
                         viewModel.addReminder(name, details, time, dates, minutesBefore)
                         showAddDialog = false
+                    }
+                )
+            }
+
+            // EDIT DIALOG
+            if (reminderToEdit != null) {
+                AddReminderDialog(
+                    existingReminder = reminderToEdit,
+                    onDismiss = { reminderToEdit = null },
+                    onConfirm = { name, details, time, dates, minutesBefore ->
+                        reminderToEdit?.let {
+                            viewModel.updateReminder(it.id, name, details, time, dates, it.isEnabled, minutesBefore)
+                        }
+                        reminderToEdit = null
                     }
                 )
             }
@@ -1485,6 +1501,7 @@ fun DeveloperTab() {
 fun RemindersListTab(
     reminders: List<MedicineReminder>,
     onToggle: (MedicineReminder) -> Unit,
+    onEdit: (MedicineReminder) -> Unit,
     onDelete: (MedicineReminder) -> Unit
 ) {
     if (reminders.isEmpty()) {
@@ -1507,6 +1524,7 @@ fun RemindersListTab(
                 ReminderCardItem(
                     reminder = reminder,
                     onToggle = { onToggle(reminder) },
+                    onEdit = { onEdit(reminder) },
                     onDelete = { onDelete(reminder) }
                 )
             }
@@ -1551,6 +1569,7 @@ fun EmptyRemindersState() {
 fun ReminderCardItem(
     reminder: MedicineReminder,
     onToggle: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     Card(
@@ -1619,7 +1638,7 @@ fun ReminderCardItem(
                     }
                 }
 
-                // Switch and Delete operations
+                // Switch, Edit and Delete operations
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1634,6 +1653,18 @@ fun ReminderCardItem(
                             uncheckedTrackColor = SurfaceVariantDark
                         )
                     )
+
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Edit Reminder",
+                            tint = PrimaryCyan.copy(alpha = 0.8f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
 
                     IconButton(
                         onClick = onDelete,
@@ -1904,16 +1935,35 @@ fun HistoryCardItem(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddReminderDialog(
+    existingReminder: MedicineReminder? = null,
     onDismiss: () -> Unit,
     onConfirm: (name: String, details: String, time: String, dates: String, minutesBefore: Int) -> Unit
 ) {
-    var name by remember { mutableStateOf("") }
-    var details by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf(existingReminder?.name ?: "") }
+    var details by remember { mutableStateOf(existingReminder?.details ?: "") }
+
+    // Parse existing time if available
+    val parsedHour = if (existingReminder != null) {
+        existingReminder.timeString.substringBefore(":").toIntOrNull() ?: 8
+    } else {
+        8
+    }
+    val parsedMinute = if (existingReminder != null) {
+        existingReminder.timeString.substringAfter(":").toIntOrNull() ?: 0
+    } else {
+        0
+    }
+    val parsedIsAm = parsedHour < 12
+    val parsedHour12 = when {
+        parsedHour == 0 -> 12
+        parsedHour > 12 -> parsedHour - 12
+        else -> parsedHour
+    }
 
     // Custom time state spinner values in 12H format
-    var hour12 by remember { mutableIntStateOf(8) }
-    var minute by remember { mutableIntStateOf(0) }
-    var isAm by remember { mutableStateOf(true) }
+    var hour12 by remember { mutableIntStateOf(parsedHour12) }
+    var minute by remember { mutableIntStateOf(parsedMinute) }
+    var isAm by remember { mutableStateOf(parsedIsAm) }
 
     // Pre-calculated target dates logic
     val availableDates = remember {
@@ -1929,18 +1979,24 @@ fun AddReminderDialog(
         list
     }
 
-    val selectedDates = remember { mutableStateListOf<String>() }
+    val selectedDates = remember {
+        val list = mutableStateListOf<String>()
+        if (existingReminder != null) {
+            existingReminder.datesList.split(",").filter { it.isNotBlank() }.forEach { list.add(it) }
+        }
+        list
+    }
 
     // Error handling
     var nameError by remember { mutableStateOf(false) }
     var dateError by remember { mutableStateOf(false) }
 
     // Notification before state (minutes trigger offset)
-    var minutesBeforeNotification by remember { mutableIntStateOf(5) }
+    var minutesBeforeNotification by remember { mutableIntStateOf(existingReminder?.minutesBeforeNotification ?: 5) }
 
     // Add first date by default to avoid empty state
     LaunchedEffect(Unit) {
-        if (availableDates.isNotEmpty() && selectedDates.isEmpty()) {
+        if (existingReminder == null && availableDates.isNotEmpty() && selectedDates.isEmpty()) {
             selectedDates.add(availableDates[0])
         }
     }
@@ -1949,7 +2005,7 @@ fun AddReminderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                "Create Medication Alarm schedule",
+                text = if (existingReminder != null) "Edit Medication Alarm schedule" else "Create Medication Alarm schedule",
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp
@@ -1979,7 +2035,11 @@ fun AddReminderDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = PrimaryCyan),
                 modifier = Modifier.testTag("submit_reminder_button")
             ) {
-                Text("Setup Alarm", fontWeight = FontWeight.Bold, color = Color.White)
+                Text(
+                    text = if (existingReminder != null) "Save Changes" else "Setup Alarm",
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
             }
         },
         dismissButton = {
