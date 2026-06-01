@@ -11,7 +11,7 @@ data class MedicineReminder(
     val timeString: String, // "HH:MM" e.g. "08:30"
     val datesList: String,  // List of comma-separated dates e.g. "2026-06-01,2026-06-02"
     val isEnabled: Boolean = true,
-    val minutesBeforeNotification: Int = 10
+    val minutesBeforeNotification: Int = 5
 )
 
 @Entity(tableName = "medicine_history")

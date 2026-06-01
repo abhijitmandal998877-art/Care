@@ -37,7 +37,7 @@ class MedicineViewModel(
         details: String,
         timeString: String,
         datesList: String,
-        minutesBefore: Int = 10
+        minutesBefore: Int = 5
     ) {
         viewModelScope.launch {
             val reminder = MedicineReminder(
@@ -51,6 +51,11 @@ class MedicineViewModel(
             // Schedule the alarm using the generated ID
             val scheduledReminder = reminder.copy(id = newId.toInt())
             MedicineAlarmScheduler.scheduleAlarmsForReminder(context, scheduledReminder)
+            com.example.receiver.NotificationHelper.sendNotification(
+                context,
+                "Medication Scheduled 📅",
+                "Successfully set reminders for $name at $timeString"
+            )
         }
     }
 
@@ -90,6 +95,19 @@ class MedicineViewModel(
                 actionTimestamp = System.currentTimeMillis()
             )
             repository.insertHistory(historyItem)
+            if (status == "TAKEN") {
+                com.example.receiver.NotificationHelper.sendNotification(
+                    context,
+                    "Medication Taken ✅",
+                    "Excellent work! You took $medicineName on time."
+                )
+            } else if (status == "MISSED") {
+                com.example.receiver.NotificationHelper.sendNotification(
+                    context,
+                    "Medication Missed ⚠️",
+                    "Remember to stay healthy! You skipped or forgot $medicineName."
+                )
+            }
         }
     }
 

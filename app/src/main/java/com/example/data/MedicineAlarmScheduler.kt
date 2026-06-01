@@ -104,8 +104,8 @@ object MedicineAlarmScheduler {
                     }
                 }
 
-                // 2. Schedule 10 Minutes Before Notification
-                val beforeMillis = exactMillis - 10 * 60 * 1000
+                // 2. Schedule N Minutes Before Notification
+                val beforeMillis = exactMillis - reminder.minutesBeforeNotification * 60 * 1000
                 if (beforeMillis > now) {
                     val beforeCode = reminder.id * 1000 + index * 2 + 1
                     val beforeIntent = Intent(context, MedicineAlarmReceiver::class.java).apply {
@@ -144,9 +144,9 @@ object MedicineAlarmScheduler {
                                 beforePendingIntent
                             )
                         }
-                        Log.d(TAG, "Scheduled 10m-before reminder for ${reminder.name} at $dateStr ${reminder.timeString} offset (Code: $beforeCode)")
+                        Log.d(TAG, "Scheduled ${reminder.minutesBeforeNotification}m-before reminder for ${reminder.name} at $dateStr ${reminder.timeString} offset (Code: $beforeCode)")
                     } catch (e: SecurityException) {
-                        Log.e(TAG, "SecurityException scheduling 10m-before exact alarm. Falling back.", e)
+                        Log.e(TAG, "SecurityException scheduling ${reminder.minutesBeforeNotification}m-before exact alarm. Falling back.", e)
                         alarmManager.set(
                             AlarmManager.RTC_WAKEUP,
                             beforeMillis,

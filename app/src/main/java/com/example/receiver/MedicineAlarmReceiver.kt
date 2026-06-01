@@ -41,11 +41,11 @@ class MedicineAlarmReceiver : BroadcastReceiver() {
         // Create Channel for exact alarm
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channelId = if (isExactAlarm) "exact_alarm_channel" else "reminder_before_channel"
-            val channelName = if (isExactAlarm) "PillPulse Exact Alarm 🚨" else "PillPulse 10m Notification 🔔"
+            val channelName = if (isExactAlarm) "PillPulse Exact Alarm 🚨" else "PillPulse 5m Notification 🔔"
             val importance = if (isExactAlarm) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT
             
             val channel = NotificationChannel(channelId, channelName, importance).apply {
-                description = if (isExactAlarm) "Fires exactly at medication time" else "Fires 10 minutes before medication"
+                description = if (isExactAlarm) "Fires exactly at medication time" else "Fires 5 minutes before medication"
                 enableVibration(true)
                 if (isExactAlarm) {
                     setBypassDnd(true)
@@ -84,7 +84,7 @@ class MedicineAlarmReceiver : BroadcastReceiver() {
         val title = if (isExactAlarm) {
             "🚨 Time to take: $medicineName"
         } else {
-            "⏰ Meds in 10 mins: $medicineName"
+            "⏰ Meds in 5 mins: $medicineName"
         }
 
         val body = if (isExactAlarm) {

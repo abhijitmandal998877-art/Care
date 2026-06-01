@@ -51,6 +51,8 @@ import com.example.receiver.ActiveAlarmData
 import com.example.ui.theme.*
 import com.example.viewmodel.MedicineViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.rotate
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -58,9 +60,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val sharedPrefs = getSharedPreferences("theme_prefs", MODE_PRIVATE)
         setContent {
-            MyApplicationTheme {
-                MainAppScreen()
+            var isDarkMode by remember {
+                mutableStateOf(sharedPrefs.getBoolean("is_dark_mode", true))
+            }
+            MyApplicationTheme(darkTheme = isDarkMode) {
+                MainAppScreen(
+                    isDarkMode = isDarkMode,
+                    onToggleTheme = {
+                        isDarkMode = !isDarkMode
+                        sharedPrefs.edit().putBoolean("is_dark_mode", isDarkMode).apply()
+                    }
+                )
             }
         }
     }
@@ -68,7 +80,10 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MainAppScreen() {
+fun MainAppScreen(
+    isDarkMode: Boolean,
+    onToggleTheme: () -> Unit
+) {
     val context = LocalContext.current
     val viewModel: MedicineViewModel = viewModel(
         factory = MedicineViewModel.provideFactory(context.applicationContext as android.app.Application)
@@ -81,7 +96,7 @@ fun MainAppScreen() {
 
     // App state flows
     var showLoadingScreen by remember { mutableStateOf(true) }
-    var currentTab by remember { mutableStateOf("reminders") } // "reminders" or "history"
+    var currentTab by remember { mutableStateOf("reminders") } // "reminders", "history" or "developer"
     var showAddDialog by remember { mutableStateOf(false) }
 
     // Run-time Notification permission check (Android 13+)
@@ -110,9 +125,15 @@ fun MainAppScreen() {
         showLoadingScreen = false
     }
 
+    val animatedBgColor by animateColorAsState(
+        targetValue = MaterialTheme.colorScheme.background,
+        animationSpec = tween(durationMillis = 600, easing = EaseInOutCubic),
+        label = "bg_color_fade"
+    )
+
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize().background(animatedBgColor),
+        containerColor = Color.Transparent,
         bottomBar = {
             if (!showLoadingScreen && activeAlarm == null) {
                 BottomNavigationBar(
@@ -182,7 +203,13 @@ fun MainAppScreen() {
                             .fillMaxSize()
                             .padding(horizontal = 16.dp)
                     ) {
-                        HeaderSection(reminders, history, viewModel)
+                        HeaderSection(
+                            reminders = reminders,
+                            history = history,
+                            viewModel = viewModel,
+                            isDarkMode = isDarkMode,
+                            onToggleTheme = onToggleTheme
+                        )
 
                         Spacer(modifier = Modifier.height(8.dp))
 
@@ -202,6 +229,7 @@ fun MainAppScreen() {
                                     history = history,
                                     onDeleteHistory = { viewModel.deleteHistory(it) }
                                 )
+                                "developer" -> DeveloperTab()
                             }
                         }
                     }
@@ -629,7 +657,9 @@ fun AlarmOverlayScreen(
 fun HeaderSection(
     reminders: List<MedicineReminder>,
     history: List<MedicineHistory>,
-    viewModel: MedicineViewModel
+    viewModel: MedicineViewModel,
+    isDarkMode: Boolean,
+    onToggleTheme: () -> Unit
 ) {
     val sdfDate = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.getDefault())
     val todayStr = sdfDate.format(Date())
@@ -642,7 +672,6 @@ fun HeaderSection(
     val todaysHistory = history.filter { it.dateString == formattedCurrentDate }
     val medsTaken = todaysHistory.count { it.status == "TAKEN" }
     val medsMissed = todaysHistory.count { it.status == "MISSED" }
-    val totalLoggedToday = todaysHistory.size
 
     val activeRemindersCount = reminders.count { it.isEnabled }
 
@@ -650,7 +679,7 @@ fun HeaderSection(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 16.dp, bottom = 8.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(20.dp),
     ) {
         Column(
@@ -661,7 +690,7 @@ fun HeaderSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = todayStr.uppercase(Locale.getDefault()),
                         style = MaterialTheme.typography.labelSmall.copy(
@@ -676,39 +705,76 @@ fun HeaderSection(
                         style = MaterialTheme.typography.headlineMedium.copy(
                             fontWeight = FontWeight.ExtraBold
                         ),
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
-                // SIMULATOR BUTTON 🔥 Quick play
-                Card(
-                    onClick = {
-                        val firstMedName = reminders.firstOrNull { it.isEnabled }?.name ?: "PillPulse Demo"
-                        val firstMedDetails = reminders.firstOrNull { it.isEnabled }?.details ?: "Take 1 Capsule instantly"
-                        viewModel.simulateAlarm(firstMedName, firstMedDetails)
-                    },
-                    colors = CardDefaults.cardColors(containerColor = SecondaryPink.copy(alpha = 0.15f)),
-                    shape = RoundedCornerShape(12.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
+                    // Day/Night switch toggle button with beautiful rotatable/scalable animations
+                    val animRotation by animateFloatAsState(
+                        targetValue = if (isDarkMode) 360f else 0f,
+                        animationSpec = tween(durationMillis = 500, easing = EaseOutBack),
+                        label = "theme_rotation"
+                    )
+                    val animScale by animateFloatAsState(
+                        targetValue = if (isDarkMode) 1.1f else 0.9f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                        label = "theme_scale"
+                    )
+
+                    FilledIconButton(
+                        onClick = onToggleTheme,
                         modifier = Modifier
-                            .testTag("simulate_alarm_button")
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .scale(animScale)
+                            .size(44.dp)
+                            .testTag("theme_toggle"),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
                     ) {
                         Icon(
-                            imageVector = Icons.Default.FlashOn,
-                            contentDescription = "Simulate icon",
-                            tint = SecondaryPink,
-                            modifier = Modifier.size(16.dp)
+                            imageVector = if (isDarkMode) Icons.Default.DarkMode else Icons.Default.LightMode,
+                            contentDescription = "Toggle Theme",
+                            tint = if (isDarkMode) SecondaryPink else PrimaryCyan,
+                            modifier = Modifier
+                                .rotate(animRotation)
+                                .size(22.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Instant 🚨",
-                            color = SecondaryPink,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    }
+
+                    // SIMULATOR BUTTON 🔥 Quick play
+                    Card(
+                        onClick = {
+                            val firstMedName = reminders.firstOrNull { it.isEnabled }?.name ?: "PillPulse Demo"
+                            val firstMedDetails = reminders.firstOrNull { it.isEnabled }?.details ?: "Take 1 Capsule instantly"
+                            viewModel.simulateAlarm(firstMedName, firstMedDetails)
+                        },
+                        colors = CardDefaults.cardColors(containerColor = SecondaryPink.copy(alpha = 0.15f)),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .testTag("simulate_alarm_button")
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FlashOn,
+                                contentDescription = "Simulate icon",
+                                tint = SecondaryPink,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Instant 🚨",
+                                color = SecondaryPink,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -723,16 +789,16 @@ fun HeaderSection(
                 // Today Stats
                 Card(
                     modifier = Modifier.weight(1f),
-                    colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark.copy(alpha = 0.5f))
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        Text("TODAY'S INTAKE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextOnDarkSecondary)
+                        Text("TODAY'S INTAKE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             "$medsTaken taken / $medsMissed missed",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -740,10 +806,10 @@ fun HeaderSection(
                 // Active schedules
                 Card(
                     modifier = Modifier.weight(1f),
-                    colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark.copy(alpha = 0.5f))
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        Text("ACTIVE ALARMS", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextOnDarkSecondary)
+                        Text("ACTIVE ALARMS", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             "$activeRemindersCount reminders",
@@ -767,7 +833,7 @@ fun BottomNavigationBar(
     onTabSelected: (String) -> Unit
 ) {
     NavigationBar(
-        containerColor = SurfaceDark,
+        containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 8.dp
     ) {
         NavigationBarItem(
@@ -782,11 +848,11 @@ fun BottomNavigationBar(
             },
             label = { Text("Reminders", fontWeight = FontWeight.Medium) },
             colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = PrimaryCyan,
-                selectedTextColor = PrimaryCyan,
-                unselectedIconColor = TextOnDarkSecondary,
-                unselectedTextColor = TextOnDarkSecondary,
-                indicatorColor = PrimaryCyan.copy(alpha = 0.15f)
+                selectedIconColor = MaterialTheme.colorScheme.primary,
+                selectedTextColor = MaterialTheme.colorScheme.primary,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
             )
         )
 
@@ -802,13 +868,365 @@ fun BottomNavigationBar(
             },
             label = { Text("History Log", fontWeight = FontWeight.Medium) },
             colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = PrimaryCyan,
-                selectedTextColor = PrimaryCyan,
-                unselectedIconColor = TextOnDarkSecondary,
-                unselectedTextColor = TextOnDarkSecondary,
-                indicatorColor = PrimaryCyan.copy(alpha = 0.15f)
+                selectedIconColor = MaterialTheme.colorScheme.primary,
+                selectedTextColor = MaterialTheme.colorScheme.primary,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
             )
         )
+
+        NavigationBarItem(
+            selected = currentTab == "developer",
+            onClick = { onTabSelected("developer") },
+            modifier = Modifier.testTag("tab_developer"),
+            icon = {
+                Icon(
+                    imageVector = if (currentTab == "developer") Icons.Filled.Person else Icons.Outlined.Person,
+                    contentDescription = "Developer"
+                )
+            },
+            label = { Text("Developer", fontWeight = FontWeight.Medium) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = MaterialTheme.colorScheme.primary,
+                selectedTextColor = MaterialTheme.colorScheme.primary,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+            )
+        )
+    }
+}
+
+// ==========================================
+// TAB CONTENT: DEVELOPER PROFILE & FORM
+// ==========================================
+@Composable
+fun DeveloperTab() {
+    val coroutineScope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+
+    var isSubmitting by remember { mutableStateOf(false) }
+    var submitSuccess by remember { mutableStateOf(false) }
+    var submitError by remember { mutableStateOf<String?>(null) }
+
+    var nameError by remember { mutableStateOf(false) }
+    var emailError by remember { mutableStateOf(false) }
+    var messageError by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(start = 0.dp, end = 0.dp, top = 8.dp, bottom = 80.dp)
+    ) {
+        item {
+            Text(
+                text = "Developer Profile",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+        }
+
+        // Profile Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Profile Icon/Avatar with Ring
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(90.dp)
+                            .background(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                shape = CircleShape
+                            )
+                    ) {
+                        Canvas(modifier = Modifier.size(80.dp)) {
+                            drawCircle(
+                                color = PrimaryCyan.copy(alpha = 0.3f),
+                                style = Stroke(width = 4f)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.Code,
+                            contentDescription = "Code developer avatar",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(
+                        text = "Abhijit",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    Text(
+                        text = "Lead Android & Systems Developer",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "Hi! I am Abhijit, dedicated to exploring elegant, high-performance Android systems and sleek visual aesthetics. Let's build something exceptional together!",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                }
+            }
+        }
+
+        // Contact Section Header
+        item {
+            Text(
+                text = "Get in Touch (Web3Forms)",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+
+        // Contact Form Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (submitSuccess) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = StatusSuccess.copy(alpha = 0.15f)),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "Success",
+                                    tint = StatusSuccess
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Submission Successful!",
+                                        fontWeight = FontWeight.Bold,
+                                        color = StatusSuccess,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        text = "Thank you for getting in touch. Your message has been received.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (submitError != null) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = StatusAlert.copy(alpha = 0.15f)),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Error,
+                                    contentDescription = "Error",
+                                    tint = StatusAlert
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "Error: $submitError",
+                                    fontWeight = FontWeight.Bold,
+                                    color = StatusAlert,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    // NAME INPUT
+                    Column {
+                        Text(
+                            text = "Name",
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        TextField(
+                            value = name,
+                            onValueChange = {
+                                name = it
+                                nameError = false
+                            },
+                            placeholder = { Text("Enter your full name") },
+                            isError = nameError,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            singleLine = true
+                        )
+                        if (nameError) {
+                            Text("Name is required", color = StatusAlert, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+
+                    // EMAIL INPUT
+                    Column {
+                        Text(
+                            text = "Email",
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        TextField(
+                            value = email,
+                            onValueChange = {
+                                email = it
+                                emailError = false
+                            },
+                            placeholder = { Text("Enter your contact email") },
+                            isError = emailError,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            singleLine = true
+                        )
+                        if (emailError) {
+                            Text("Please enter a valid email", color = StatusAlert, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+
+                    // MESSAGE INPUT
+                    Column {
+                        Text(
+                            text = "Message",
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        TextField(
+                            value = message,
+                            onValueChange = {
+                                message = it
+                                messageError = false
+                            },
+                            placeholder = { Text("Write your message here...") },
+                            isError = messageError,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 100.dp),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            maxLines = 5
+                        )
+                        if (messageError) {
+                            Text("Message cannot be blank", color = StatusAlert, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // SUBMIT BUTTON
+                    Button(
+                        onClick = {
+                            nameError = name.isBlank()
+                            emailError = email.isBlank() || !android.util.Patterns.EMAIL_ADDRESS.matcher(email).matches()
+                            messageError = message.isBlank()
+
+                            if (!nameError && !emailError && !messageError) {
+                                coroutineScope.launch {
+                                    isSubmitting = true
+                                    submitError = null
+                                    submitSuccess = false
+
+                                    val result = Web3FormsSubmitter.submitForm(name, email, message)
+                                    isSubmitting = false
+                                    result.fold(
+                                        onSuccess = {
+                                            submitSuccess = true
+                                            name = ""
+                                            email = ""
+                                            message = ""
+                                        },
+                                        onFailure = { error ->
+                                            submitError = error.message ?: "An unexpected error occurred."
+                                        }
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("submit_contact_button"),
+                        enabled = !isSubmitting,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(imageVector = Icons.Default.Send, contentDescription = "Send Message")
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Submit Form", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1269,7 +1687,7 @@ fun AddReminderDialog(
     var dateError by remember { mutableStateOf(false) }
 
     // Notification before state (minutes trigger offset)
-    var minutesBeforeNotification by remember { mutableIntStateOf(10) }
+    var minutesBeforeNotification by remember { mutableIntStateOf(5) }
 
     // Add first date by default to avoid empty state
     LaunchedEffect(Unit) {
